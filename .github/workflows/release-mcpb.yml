@@ -84,6 +84,22 @@ jobs:
               pass
           else:
               raise AssertionError("外部ファイルの読み込みが拒否されていない")
+          # ツールは別スレッドで同時に呼ばれる。接続を開いたまま次の接続を開いても失敗しないか
+          import threading
+          errors = []
+          def call():
+              try:
+                  server.run_sql("SELECT count(*) FROM game")
+              except Exception as e:
+                  errors.append(e)
+          held = server._connect()
+          threads = [threading.Thread(target=call) for _ in range(8)]
+          for t in threads:
+              t.start()
+          for t in threads:
+              t.join()
+          held.close()
+          assert not errors, errors
           print(server.database_info())
           EOF
 

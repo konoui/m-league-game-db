@@ -296,9 +296,23 @@ def _maybe_update_examples(force: bool = False) -> None:
             _examples_lock.release()
 
 
+_connect_lock = threading.Lock()
+
+
 def _connect() -> duckdb.DuckDBPyConnection:
-    con = duckdb.connect(str(_ensure_db()), read_only=True, config={"enable_external_access": False})
-    con.execute("SET lock_configuration = true")
+    """読み取り専用・外部アクセス禁止で開き、設定を変えられないようにロックする。
+    同じプロセスで同じ DB を開いた接続はインスタンスを共有し、ロックもインスタンスに残る。
+    ツールは別スレッドで同時に呼ばれるので、ロック済みなら SET しない（ロック済みで SET すると失敗する）。"""
+    path = str(_ensure_db())
+    with _connect_lock:
+        con = duckdb.connect(path, read_only=True, config={"enable_external_access": False})
+        try:
+            # fetchall で結果を読み切る（途中だと次の実行が Resource In Use で失敗する）
+            if not con.execute("SELECT current_setting('lock_configuration')").fetchall()[0][0]:
+                con.execute("SET lock_configuration = true")
+        except Exception:
+            con.close()
+            raise
     return con
 
 
