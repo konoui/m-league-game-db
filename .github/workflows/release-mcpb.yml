@@ -41,7 +41,7 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: ./mcp-server/build_mcpb.sh
 
-      # 展開した .mcpb を、同梱の uv.lock の依存で起動できるか、最新の DB に対してツールが動くかを確かめる
+      # 展開した .mcpb を、同梱の uv.lock の依存で起動できるか、最新の DB に対してツールが動くかを確かめる（mcp-server/smoke_test.py）
       - name: Smoke test
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -53,56 +53,7 @@ jobs:
           unzip -o -q "$RUNNER_TEMP/db/duckdb.zip" database.duckdb -d "$RUNNER_TEMP/db"
           unzip -q mcp-server/dist/m-league-db.mcpb -d "$RUNNER_TEMP/mcpb"
           MLEAGUE_DB="$RUNNER_TEMP/db/database.duckdb" MLEAGUE_CACHE_DIR="$RUNNER_TEMP/cache" \
-            uv run --locked --directory "$RUNNER_TEMP/mcpb" python - <<'EOF'
-          import os
-          import sys
-          sys.path.insert(0, "src")
-          import server
-
-          # 取得したクエリ例が同梱版と同じ件数で、最新の DB で EXPLAIN がすべて通るか
-          server._download_examples(os.environ["EXAMPLES_SHA"])
-          fetched = server._load_examples(server.CACHE_QUERIES)
-          bundled = server._load_examples(server.BUNDLED_DOCS / "queries")
-          assert fetched.keys() == bundled.keys(), (len(fetched), len(bundled))
-          failed = fetched.keys() - server._explainable(fetched)
-          assert not failed, failed
-          # 取得した SQL を実行しないこと（複数文・EXPLAIN ANALYZE は検証で外す）と、zip の名前で外に書かないこと
-          assert not server._explainable({"multi": {"sql": "SELECT 1; SELECT 2"}, "analyze": {"sql": "EXPLAIN ANALYZE SELECT 1"}})
-          assert server._safe_child(server.CACHE_QUERIES, "D:evil") is None
-          assert server._safe_child(server.CACHE_QUERIES, "..") is None
-
-          assert server.BUNDLED_DOCS.name == "docs", server.BUNDLED_DOCS
-          assert server.search_query_examples("連続1着", include_sql=False)
-          assert server.get_doc("glossary").startswith("#")
-          assert server.get_doc("tables").startswith("#")
-          assert server.list_tables()
-          assert server.describe_table("game")["columns"]
-          assert server.run_sql("SELECT count(*) FROM game")["rows"][0][0] > 0
-          assert server.find_player("ささき")
-          try:
-              server.run_sql("SELECT * FROM read_csv('/etc/hosts')")
-          except server.ToolError:
-              pass
-          else:
-              raise AssertionError("外部ファイルの読み込みが拒否されていない")
-          # ツールは別スレッドで同時に呼ばれる。接続を開いたまま次の接続を開いても失敗しないか
-          import threading
-          errors = []
-          def call():
-              try:
-                  server.run_sql("SELECT count(*) FROM game")
-              except Exception as e:
-                  errors.append(e)
-          held = server._connect()
-          threads = [threading.Thread(target=call) for _ in range(8)]
-          for t in threads:
-              t.start()
-          for t in threads:
-              t.join()
-          held.close()
-          assert not errors, errors
-          print(server.database_info())
-          EOF
+            uv run --locked --directory "$RUNNER_TEMP/mcpb" python "$GITHUB_WORKSPACE/mcp-server/smoke_test.py"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -136,5 +87,5 @@ jobs:
             --verify-tag \
             --latest=false \
             --title "Claude Desktop 拡張機能 $version" \
-            --notes "Claude Desktop の拡張機能 $version です。導入手順は mcp-server/GUIDE.md を参照してください。"
+            --notes "Claude Desktop の拡張機能 $version です。導入手順は https://github.com/$GH_REPO/blob/main/mcp-server/GUIDE.md を参照してください。"
 
