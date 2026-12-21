@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.12"
-# dependencies = ["jsonschema>=4", "duckdb>=1.5.5"]
+# dependencies = ["jsonschema>=4", "duckdb>=2.0.1"]
 # ///
 """queries/<description>/ のクエリ例を検証する。
 
