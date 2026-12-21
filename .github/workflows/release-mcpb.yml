@@ -45,8 +45,9 @@ jobs:
       - name: Smoke test
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # クエリ例の取得を、このコミットの zip で確かめる（API の回数制限を避けるため SHA の問い合わせはしない）
-          EXAMPLES_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          # クエリ例の取得を、チェックアウトしたコミット（PR ではマージコミット）の zip で確かめ、同梱版と比べる。
+          # API の回数制限を避けるため SHA の問い合わせはしない
+          EXAMPLES_SHA: ${{ github.sha }}
         run: |
           gh release download --pattern duckdb.zip --dir "$RUNNER_TEMP/db"
           unzip -o -q "$RUNNER_TEMP/db/duckdb.zip" database.duckdb -d "$RUNNER_TEMP/db"
