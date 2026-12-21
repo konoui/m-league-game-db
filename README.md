@@ -6,6 +6,8 @@ M リーグの試合情報を保存した sqlite3 形式のデータベースを
 
 [最新のリリース情報からダウンロードできます。](https://github.com/konoui/m-league-game-db/releases/latest)
 
+Claude Desktop から日本語で質問したい場合は、[導入手順](mcp-server/GUIDE.md)を参照してください。
+
 ### SQLite 版
 
 ダウンロード例

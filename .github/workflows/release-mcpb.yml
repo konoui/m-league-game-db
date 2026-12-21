@@ -1,0 +1,91 @@
+name: Release MCP Extension
+
+# mcpb-v<X.Y.Z> のタグを push すると、Claude Desktop の拡張機能（.mcpb）をビルドしてリリースに載せる。
+# mcp-server/ を変更した PR では、ビルドと動作確認だけを行う。
+on:
+  push:
+    tags: ["mcpb-v*"]
+  pull_request:
+    paths:
+      - "mcp-server/**"
+      - ".github/workflows/release-mcpb.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: astral-sh/setup-uv@v6
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Decide version
+        id: version
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            version="${GITHUB_REF_NAME#mcpb-v}"
+          else
+            version="0.0.0"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Build .mcpb
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: ./mcp-server/build_mcpb.sh
+
+      # 展開した .mcpb を、同梱の uv.lock の依存で起動できるか、最新の DB に対してツールが動くかを確かめる（mcp-server/smoke_test.py）
+      - name: Smoke test
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # クエリ例の取得を、チェックアウトしたコミット（PR ではマージコミット）の zip で確かめ、同梱版と比べる。
+          # API の回数制限を避けるため SHA の問い合わせはしない
+          EXAMPLES_SHA: ${{ github.sha }}
+        run: |
+          gh release download --pattern duckdb.zip --dir "$RUNNER_TEMP/db"
+          unzip -o -q "$RUNNER_TEMP/db/duckdb.zip" database.duckdb -d "$RUNNER_TEMP/db"
+          unzip -q mcp-server/dist/m-league-db.mcpb -d "$RUNNER_TEMP/mcpb"
+          MLEAGUE_DB="$RUNNER_TEMP/db/database.duckdb" MLEAGUE_CACHE_DIR="$RUNNER_TEMP/cache" \
+            uv run --locked --directory "$RUNNER_TEMP/mcpb" python "$GITHUB_WORKSPACE/mcp-server/smoke_test.py"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: m-league-db-mcpb
+          path: mcp-server/dist/m-league-db.mcpb
+          if-no-files-found: error
+
+  # 版ごとのリリース（mcpb-v<X.Y.Z>）を作る。
+  # Latest にしない。Latest のリリースは DB として、server.py・CI・validate.py と
+  # m-league-score-sheet の日々の DB 作成（前回の DB の取得）が使うため。
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: release-mcpb
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: m-league-db-mcpb
+
+      - name: Create release
+        run: |
+          version="${GITHUB_REF_NAME#mcpb-v}"
+          gh release create "$GITHUB_REF_NAME" m-league-db.mcpb \
+            --verify-tag \
+            --latest=false \
+            --title "Claude Desktop 拡張機能 $version" \
+            --notes "Claude Desktop の拡張機能 $version です。導入手順は https://github.com/$GH_REPO/blob/main/mcp-server/GUIDE.md を参照してください。"
+
