@@ -20,6 +20,15 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
+      # GUIDE.md の「最新版のページ」のリンクを更新し忘れたままリリースしない
+      - name: Check GUIDE link
+        if: github.ref_type == 'tag'
+        run: |
+          if ! grep -qF "/releases/tag/$GITHUB_REF_NAME)" mcp-server/GUIDE.md; then
+            echo "::error file=mcp-server/GUIDE.md::「最新版のページ」のリンクを ${GITHUB_REF_NAME} に更新して main に入れてから、タグを打ち直してください"
+            exit 1
+          fi
+
       - uses: astral-sh/setup-uv@v6
 
       - uses: actions/setup-node@v5

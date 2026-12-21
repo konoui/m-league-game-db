@@ -7,7 +7,7 @@ Claude Desktop に拡張機能を 1 つ入れるだけで、「連続トップ�
 ## 用意するもの
 
 - **Claude Desktop**（Mac または Windows）。まだなら [claude.com/download](https://claude.com/download) から入れてください。
-- **`m-league-db.mcpb`** … データを検索する拡張機能。[配布ページ](https://github.com/konoui/m-league-game-db/releases?q=mcpb-v&expanded=true)の一番上（最新版）の「Assets」から、`m-league-db.mcpb` をダウンロードします（Source code ではありません）。
+- **`m-league-db.mcpb`** … データを検索する拡張機能。[最新版のページ](https://github.com/konoui/m-league-game-db/releases/tag/mcpb-v0.1.0)の「Assets」から、`m-league-db.mcpb` をダウンロードします。
 
 ## 手順
 
@@ -47,7 +47,7 @@ Claude Desktop に拡張機能を 1 つ入れるだけで、「連続トップ�
 
 ## 新しい版にする・削除する
 
-- **新しい版:** 配布ページから新しい版をダウンロードし、手順 1 と同じように入れます。今の版は拡張機能の画面で確かめられます。
+- **新しい版:** この手順書の「最新版のページ」から新しい版をダウンロードし、手順 1 と同じように入れます。今の版は拡張機能の画面で確かめられます。
 - **削除:** 拡張機能の画面から削除します。データ（約 75MB）はホームフォルダの `.cache/m-league-game-db` に残るので、不要ならフォルダごと消してください。
 
 ## 知っておくとよいこと
