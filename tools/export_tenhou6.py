@@ -9,14 +9,17 @@ usage:
   uv run tools/export_tenhou6.py                                    # 全シーズン
   uv run tools/export_tenhou6.py --season 2026-27                   # シーズンを指定
   uv run tools/export_tenhou6.py --game-id 2026-27-regular-060-A1   # 試合を指定
-  uv run tools/export_tenhou6.py --json                             # URL ではなく天鳳形式の JSON を出力
+  uv run tools/export_tenhou6.py --json-only                        # 天鳳形式の JSON だけを出力
+  uv run tools/export_tenhou6.py --out tenhou6                      # 標準出力ではなくファイルに書く
 
-URL は 1 試合を 1 ファイルにして <出力先>/<シーズン>/<試合 ID>.txt に、
-JSON は 1 局を 1 ファイルにして <出力先>/<シーズン>/<試合 ID>-<局>-<本場>.json に書く。
+標準出力には 1 局を 1 行で書く。URL の行は「<試合 ID><タブ><局>-<本場><タブ><URL>」、JSON の行は JSON だけ。
+--out を付けると、URL は 1 試合ごとに <出力先>/<シーズン>/<試合 ID>.txt に、
+JSON は 1 局ごとに <出力先>/<シーズン>/<試合 ID>-<局>-<本場>.json に書く。
 """
 
 import argparse
 import json
+import os
 import re
 import sys
 from collections import defaultdict
@@ -30,7 +33,6 @@ import duckdb
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DB = ROOT / "database.duckdb"
-DEFAULT_OUT = ROOT / "tenhou6"
 
 TENHOU_URL = "https://tenhou.net/5/#json="
 INITIAL_SCORE = 25000
@@ -380,47 +382,55 @@ def export_season(con: duckdb.DuckDBPyConnection, target: Target) -> Iterator[tu
 
 
 # ---------------------------------------------------------------- 出力
-def tenhou_url(paifu: dict) -> str:
-    text = json.dumps(paifu, ensure_ascii=False, separators=(",", ":"))
-    return TENHOU_URL + quote(text, safe="!~*'()")  # JavaScript の encodeURIComponent と同じ
+def compact_json(paifu: dict) -> str:
+    return json.dumps(paifu, ensure_ascii=False, separators=(",", ":"))
 
 
-def write_urls(out_dir: Path, rounds: Iterator[tuple[str, str, dict]]) -> int:
-    """1 試合を 1 ファイルにして、「局と本場<タブ>URL」を 1 行ずつ書く。"""
+def url_line(game_id: str, round_id: str, paifu: dict) -> str:
+    # safe は JavaScript の encodeURIComponent と同じ
+    return f"{game_id}\t{round_id}\t{TENHOU_URL}{quote(compact_json(paifu), safe="!~*'()")}\n"
+
+
+def print_rounds(rounds: Iterator[tuple[str, str, dict]], as_json: bool) -> None:
+    for game_id, round_id, paifu in rounds:
+        sys.stdout.write(f"{compact_json(paifu)}\n" if as_json else url_line(game_id, round_id, paifu))
+
+
+def write_files(rounds: Iterator[tuple[str, str, dict]], as_json: bool, out_dir: Path) -> int:
+    """URL は 1 試合、JSON は 1 局を 1 ファイルにして書き、局の数を返す。"""
+    out_dir.mkdir(parents=True, exist_ok=True)
     count = 0
     for game_id, group in groupby(rounds, key=lambda r: r[0]):
-        lines = [f"{round_id}\t{tenhou_url(paifu)}\n" for _, round_id, paifu in group]
-        (out_dir / f"{game_id}.txt").write_text("".join(lines), encoding="utf-8")
-        count += len(lines)
-    return count
-
-
-def write_jsons(out_dir: Path, rounds: Iterator[tuple[str, str, dict]]) -> int:
-    """1 局を 1 ファイルにして、天鳳形式の JSON を書く。"""
-    count = 0
-    for game_id, round_id, paifu in rounds:
-        text = json.dumps(paifu, ensure_ascii=False, indent=2)
-        (out_dir / f"{game_id}-{round_id}.json").write_text(text, encoding="utf-8")
-        count += 1
+        game_rounds = list(group)
+        count += len(game_rounds)
+        if as_json:
+            for _, round_id, paifu in game_rounds:
+                text = json.dumps(paifu, ensure_ascii=False, indent=2)
+                (out_dir / f"{game_id}-{round_id}.json").write_text(text, encoding="utf-8")
+        else:
+            text = "".join(url_line(*r) for r in game_rounds)
+            (out_dir / f"{game_id}.txt").write_text(text, encoding="utf-8")
     return count
 
 
 # ---------------------------------------------------------------- CLI
 def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False
+    )
     group = ap.add_mutually_exclusive_group()
     group.add_argument("--season", dest="target", type=season_target, metavar="YYYY-YY", help="対象のシーズン（例: 2026-27）。省略時は全シーズン")
     group.add_argument("--game-id", dest="target", type=game_target, metavar="ID", help="対象の試合（例: 2026-27-regular-060-A1）")
-    ap.add_argument("--json", action="store_true", help="URL ではなく、天鳳形式の JSON を出力する")
+    ap.add_argument("--json-only", action="store_true", help="URL ではなく、天鳳形式の JSON だけを出力する")
     ap.add_argument("--db", type=Path, default=DEFAULT_DB, help="DuckDB 版のデータベース（既定: リポジトリ直下の database.duckdb）")
-    ap.add_argument("--out", type=Path, default=DEFAULT_OUT, help="出力先のディレクトリ（既定: リポジトリ直下の tenhou6/）")
+    ap.add_argument("--out", type=Path, metavar="DIR", help="標準出力ではなく、このディレクトリのファイルに書く")
     args = ap.parse_args()
 
     if not args.db.is_file():
         ap.error(f"{args.db} がありません。リリースの duckdb.zip を展開して置くか、--db で指定してください")
 
+    sys.stdout.reconfigure(encoding="utf-8")
     target = args.target or Target()
-    write = write_jsons if args.json else write_urls
     count = 0
     with duckdb.connect(str(args.db), read_only=True) as con:
         seasons = find_seasons(con, target)
@@ -428,12 +438,19 @@ def main() -> int:
             print("対象の試合がデータベースにありません", file=sys.stderr)
             return 1
         for start_year in seasons:
-            out_dir = args.out / season_name(start_year)
-            out_dir.mkdir(parents=True, exist_ok=True)
-            count += write(out_dir, export_season(con, target._replace(start_year=start_year)))
-    print(f"{count} 局を {args.out} に書き出しました")
+            rounds = export_season(con, target._replace(start_year=start_year))
+            if args.out:
+                count += write_files(rounds, args.json_only, args.out / season_name(start_year))
+            else:
+                print_rounds(rounds, args.json_only)
+    if args.out:
+        print(f"{count} 局を {args.out} に書き出しました")
+    sys.stdout.flush()
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except BrokenPipeError:  # head などが先に読み終えた
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
