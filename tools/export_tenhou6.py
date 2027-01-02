@@ -3,13 +3,16 @@
 # requires-python = ">=3.12"
 # dependencies = ["duckdb>=2.0.1"]
 # ///
-"""データベース（DuckDB 版）から天鳳形式の牌譜を作る。
+"""データベース（DuckDB 版）から、天鳳の牌譜ビューアで開ける URL を作る。
 
 usage:
-  uv run tools/export_tenhou6.py                    # 全シーズン
-  uv run tools/export_tenhou6.py --season 2026-27   # シーズンを指定
+  uv run tools/export_tenhou6.py                                    # 全シーズン
+  uv run tools/export_tenhou6.py --season 2026-27                   # シーズンを指定
+  uv run tools/export_tenhou6.py --game-id 2026-27-regular-060-A1   # 試合を指定
+  uv run tools/export_tenhou6.py --json                             # URL ではなく天鳳形式の JSON を出力
 
-1 局を 1 ファイルにして、<出力先>/<シーズン>/<試合 ID>-<局>-<本場>.json に書く。
+URL は 1 試合を 1 ファイルにして <出力先>/<シーズン>/<試合 ID>.txt に、
+JSON は 1 局を 1 ファイルにして <出力先>/<シーズン>/<試合 ID>-<局>-<本場>.json に書く。
 """
 
 import argparse
@@ -18,7 +21,10 @@ import re
 import sys
 from collections import defaultdict
 from collections.abc import Iterator
+from itertools import groupby
 from pathlib import Path
+from typing import NamedTuple
+from urllib.parse import quote
 
 import duckdb
 
@@ -26,6 +32,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DB = ROOT / "database.duckdb"
 DEFAULT_OUT = ROOT / "tenhou6"
 
+TENHOU_URL = "https://tenhou.net/5/#json="
 INITIAL_SCORE = 25000
 STAGE_NAMES = {
     "regular": "レギュラーシーズン",
@@ -167,6 +174,26 @@ def season_name(start_year: int) -> str:
     return f"{start_year}-{(start_year + 1) % 100:02d}"
 
 
+def public_game_id(official_id: str, start_year: int, stage: str) -> str:
+    """試合 ID（2026-27-regular-060-A1）を作る。
+
+    <シーズン>-<ステージ>-<ステージ内の日番号>-<卓><その日の試合番号>。m-league.konoui.dev の試合 ID と同じ。
+    日番号と卓はデータベースに列がないため、公式の ID（L001_S025_0060_01A）から取り出す。
+    """
+    m = re.fullmatch(r"L\d+_S\d+_(\d+)_(\d+)([A-Z])", official_id)
+    if not m:
+        raise ValueError(f"公式の試合 ID を読めません: {official_id}")
+    return f"{season_name(start_year)}-{stage}-{int(m[1]):03d}-{m[3]}{int(m[2])}"
+
+
+class Target(NamedTuple):
+    """出力する範囲。None は絞り込まない。"""
+
+    start_year: int | None = None
+    stage: str | None = None
+    official_id_suffix: str | None = None  # 公式の ID のうち、日番号から後ろ（_0060_01A）
+
+
 def season_start_year(value: str) -> int:
     """--season の値（2026-27）を開始年にする。"""
     m = re.fullmatch(r"(\d{4})-\d{2}", value)
@@ -175,36 +202,55 @@ def season_start_year(value: str) -> int:
     return int(m[1])
 
 
-def find_seasons(con: duckdb.DuckDBPyConnection, start_year: int | None) -> list[int]:
+def season_target(value: str) -> Target:
+    return Target(season_start_year(value))
+
+
+def game_target(value: str) -> Target:
+    """--game-id の値（2026-27-regular-060-A1）を読む。public_game_id の逆。"""
+    m = re.fullmatch(r"(\d{4}-\d{2})-([a-z]+)-(\d{3,})-([A-Z])(\d+)", value)
+    if not m or m[2] not in STAGE_NAMES:
+        raise argparse.ArgumentTypeError(f"{value} は試合 ID として読めません（例: 2026-27-regular-060-A1）")
+    return Target(season_start_year(m[1]), m[2], f"_{int(m[3]):04d}_{int(m[5]):02d}{m[4]}")
+
+
+TARGET_SQL = """
+    ($start_year IS NULL OR l.start_year = $start_year)
+    AND ($stage IS NULL OR s.stage = $stage)
+    AND ($official_id_suffix IS NULL OR ends_with(g.m_league_game_id, $official_id_suffix))
+"""
+
+
+def find_seasons(con: duckdb.DuckDBPyConnection, target: Target) -> list[int]:
     """対象の試合があるシーズンの開始年。牌譜のない試合は数えない。"""
     rows = con.execute(
-        """
+        f"""
         SELECT DISTINCT l.start_year
           FROM game g
           JOIN season_stage s ON s.id = g.season_stage_id
           JOIN league_season l ON l.id = s.league_season_id
          WHERE EXISTS (SELECT 1 FROM kyoku k WHERE k.game_id = g.id)
-           AND ($year IS NULL OR l.start_year = $year)
+           AND {TARGET_SQL}
          ORDER BY 1
         """,
-        {"year": start_year},
+        target._asdict(),
     ).fetchall()
     return [year for (year,) in rows]
 
 
-def export_season(con: duckdb.DuckDBPyConnection, start_year: int) -> Iterator[tuple[str, dict]]:
-    """1 シーズン分の (ファイル名, 天鳳形式の牌譜) を、試合と局の順に返す。"""
+def export_season(con: duckdb.DuckDBPyConnection, target: Target) -> Iterator[tuple[str, str, dict]]:
+    """1 シーズン分（試合を指定したときは 1 試合分）の (試合 ID, 局と本場, 天鳳形式の牌譜) を、試合と局の順に返す。"""
     con.execute(
-        """
+        f"""
         CREATE OR REPLACE TEMP TABLE target_kyoku AS
-        SELECT k.*, g.m_league_game_id, g.date, g.day_game_number, s.stage
+        SELECT k.*, l.start_year, g.m_league_game_id, g.date, g.day_game_number, s.stage
           FROM kyoku k
           JOIN game g ON g.id = k.game_id
           JOIN season_stage s ON s.id = g.season_stage_id
           JOIN league_season l ON l.id = s.league_season_id
-         WHERE l.start_year = $year
+         WHERE {TARGET_SQL}
         """,
-        {"year": start_year},
+        target._asdict(),
     )
     con.execute(
         """
@@ -269,9 +315,9 @@ def export_season(con: duckdb.DuckDBPyConnection, start_year: int) -> Iterator[t
 
     current_game = None
     players, names, scores = [], [], {}
-    for kyoku, game, date, game_number, stage, round_, honba, kyotaku, oya in con.execute(
+    for kyoku, start_year, game, date, game_number, stage, round_, honba, kyotaku, oya in con.execute(
         """
-        SELECT id, m_league_game_id, date, day_game_number, stage, round, honba_count, kyotaku_count, oya_player_id
+        SELECT id, start_year, m_league_game_id, date, day_game_number, stage, round, honba_count, kyotaku_count, oya_player_id
           FROM target_kyoku
          ORDER BY m_league_game_id, round, honba_count
         """
@@ -286,9 +332,9 @@ def export_season(con: duckdb.DuckDBPyConnection, start_year: int) -> Iterator[t
 
         start = scores
         scores = {player: score for player, _, _, score in results[kyoku]}
-        file_name = f"{game}-{round_}-{honba}"
+        game_id, round_id = public_game_id(game, start_year, stage), f"{round_}-{honba}"
         if missing := [n for p, n in zip(players, names) if (kyoku, p) not in haipai]:
-            print(f"{file_name}: 配牌が 13 枚ないため飛ばします（{', '.join(missing)}）", file=sys.stderr)
+            print(f"{game_id}-{round_id}: 配牌が 13 枚ないため飛ばします（{', '.join(missing)}）", file=sys.stderr)
             continue
 
         deltas = [scores[p] - start[p] for p in players]
@@ -322,7 +368,7 @@ def export_season(con: duckdb.DuckDBPyConnection, start_year: int) -> Iterator[t
 
         _, month, day = (int(v) for v in date.split("-"))
         round_name = f"{'東南西北'[wind - 1]}{'１２３４'[number - 1]}局{honba}本場"
-        yield file_name, {
+        yield game_id, round_id, {
             "title": [
                 f"Mリーグ/{start_year}{STAGE_NAMES[stage]}/{month}月{day}日",
                 f"第{game_number}試合/{round_name}",
@@ -333,10 +379,39 @@ def export_season(con: duckdb.DuckDBPyConnection, start_year: int) -> Iterator[t
         }
 
 
+# ---------------------------------------------------------------- 出力
+def tenhou_url(paifu: dict) -> str:
+    text = json.dumps(paifu, ensure_ascii=False, separators=(",", ":"))
+    return TENHOU_URL + quote(text, safe="!~*'()")  # JavaScript の encodeURIComponent と同じ
+
+
+def write_urls(out_dir: Path, rounds: Iterator[tuple[str, str, dict]]) -> int:
+    """1 試合を 1 ファイルにして、「局と本場<タブ>URL」を 1 行ずつ書く。"""
+    count = 0
+    for game_id, group in groupby(rounds, key=lambda r: r[0]):
+        lines = [f"{round_id}\t{tenhou_url(paifu)}\n" for _, round_id, paifu in group]
+        (out_dir / f"{game_id}.txt").write_text("".join(lines), encoding="utf-8")
+        count += len(lines)
+    return count
+
+
+def write_jsons(out_dir: Path, rounds: Iterator[tuple[str, str, dict]]) -> int:
+    """1 局を 1 ファイルにして、天鳳形式の JSON を書く。"""
+    count = 0
+    for game_id, round_id, paifu in rounds:
+        text = json.dumps(paifu, ensure_ascii=False, indent=2)
+        (out_dir / f"{game_id}-{round_id}.json").write_text(text, encoding="utf-8")
+        count += 1
+    return count
+
+
 # ---------------------------------------------------------------- CLI
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--season", type=season_start_year, metavar="YYYY-YY", help="対象のシーズン（例: 2026-27）。省略時は全シーズン")
+    group = ap.add_mutually_exclusive_group()
+    group.add_argument("--season", dest="target", type=season_target, metavar="YYYY-YY", help="対象のシーズン（例: 2026-27）。省略時は全シーズン")
+    group.add_argument("--game-id", dest="target", type=game_target, metavar="ID", help="対象の試合（例: 2026-27-regular-060-A1）")
+    ap.add_argument("--json", action="store_true", help="URL ではなく、天鳳形式の JSON を出力する")
     ap.add_argument("--db", type=Path, default=DEFAULT_DB, help="DuckDB 版のデータベース（既定: リポジトリ直下の database.duckdb）")
     ap.add_argument("--out", type=Path, default=DEFAULT_OUT, help="出力先のディレクトリ（既定: リポジトリ直下の tenhou6/）")
     args = ap.parse_args()
@@ -344,19 +419,18 @@ def main() -> int:
     if not args.db.is_file():
         ap.error(f"{args.db} がありません。リリースの duckdb.zip を展開して置くか、--db で指定してください")
 
+    target = args.target or Target()
+    write = write_jsons if args.json else write_urls
     count = 0
     with duckdb.connect(str(args.db), read_only=True) as con:
-        seasons = find_seasons(con, args.season)
+        seasons = find_seasons(con, target)
         if not seasons:
             print("対象の試合がデータベースにありません", file=sys.stderr)
             return 1
         for start_year in seasons:
             out_dir = args.out / season_name(start_year)
             out_dir.mkdir(parents=True, exist_ok=True)
-            for name, paifu in export_season(con, start_year):
-                text = json.dumps(paifu, ensure_ascii=False, indent=2)
-                (out_dir / f"{name}.json").write_text(text, encoding="utf-8")
-                count += 1
+            count += write(out_dir, export_season(con, target._replace(start_year=start_year)))
     print(f"{count} 局を {args.out} に書き出しました")
     return 0
 

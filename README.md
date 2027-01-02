@@ -57,7 +57,7 @@ duckdb database.duckdb "SELECT * FROM player;"
 
 ## 天鳳形式の牌譜の作成
 
-データベースから天鳳形式の牌譜（JSON）を作れます。[使い方はこちらを参照ください。](./tools/README.md)
+データベースから、天鳳の牌譜ビューアで開ける URL や天鳳形式の牌譜（JSON）を作れます。[使い方はこちらを参照ください。](./tools/README.md)
 
 ## 新しいクエリの作成
 
