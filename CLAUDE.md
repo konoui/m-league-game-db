@@ -8,6 +8,7 @@ M リーグの試合情報 SQLite データベースの配布と、そのデー�
 - `schema/meta.schema.json`: `meta.json` の JSON Schema
 - `query-examples/`: `queries/` から生成する公開用 Markdown。**手で編集しない**
 - `TABLE.sqlite3.md`, `TABLE.duckdb.md`, `DB_CHANGELOG.md`, `DB_NAMING.md`, `PAI_FORMAT.md`, `YAKU_NAMES.md`: m-league-score-sheet の sync-db-docs ワークフローが main へ push する。直接編集しない
+- `tools/`: データベースの利用者向けのツール（天鳳形式の牌譜の作成）。使い方は `tools/README.md`
 - `database.sqlite3`: `scripts/make.sh` でコピーするか、リリースからダウンロードする（git 管理外）
 
 ## クエリの作成・修正
